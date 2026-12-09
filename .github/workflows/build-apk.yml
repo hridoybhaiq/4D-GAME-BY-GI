@@ -1,0 +1,131 @@
+name: Build 4D FIRE BY GI Debug APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    name: Build Android Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-unzip uploaded project ZIP
+        shell: bash
+        run: |
+          set -e
+          rm -rf _work _app
+          ZIP_FILE=""
+          if [ -f "4D-FIRE-BY-GI.zip" ]; then
+            ZIP_FILE="4D-FIRE-BY-GI.zip"
+          else
+            ZIP_FILE=$(find . -maxdepth 1 -type f -name "*.zip" | head -n 1)
+          fi
+
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting $ZIP_FILE ..."
+            mkdir -p _work
+            unzip -oq "$ZIP_FILE" -d _work
+
+            # If user uploaded the full AI Studio workspace ZIP containing 4D-FIRE-BY-GI.zip
+            INNER_ZIP=$(find _work -maxdepth 2 -type f -name "4D-FIRE-BY-GI.zip" | head -n 1)
+            if [ -n "$INNER_ZIP" ]; then
+              echo "Found inner $INNER_ZIP — extracting clean standalone project..."
+              mkdir -p _app
+              unzip -oq "$INNER_ZIP" -d _app
+              echo "APP_DIR=_app" >> "$GITHUB_ENV"
+            elif [ -f "_work/package.json" ]; then
+              echo "APP_DIR=_work" >> "$GITHUB_ENV"
+            else
+              PKG_PATH=$(find _work -maxdepth 3 -type f -name "package.json" | head -n 1)
+              if [ -z "$PKG_PATH" ]; then
+                echo "Error: package.json not found inside $ZIP_FILE"
+                exit 1
+              fi
+              echo "APP_DIR=$(dirname "$PKG_PATH")" >> "$GITHUB_ENV"
+            fi
+          elif [ -f "package.json" ]; then
+            echo "APP_DIR=." >> "$GITHUB_ENV"
+          else
+            echo "Error: No .zip file or package.json found in repository root!"
+            exit 1
+          fi
+
+      - name: Verify project folder
+        run: |
+          echo "Using APP_DIR=${{ env.APP_DIR }}"
+          ls -la "${{ env.APP_DIR }}"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 34 & Build Tools
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Install project dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm install
+
+      - name: Build Vanilla JS + Three.js frontend
+        working-directory: ${{ env.APP_DIR }}
+        run: npm run build
+
+      - name: Optional — Decode google-services.json from GitHub Secret
+        working-directory: ${{ env.APP_DIR }}
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_B64" | base64 --decode > android/app/google-services.json
+            echo "google-services.json written from secret."
+          else
+            echo "No GOOGLE_SERVICES_JSON_B64 secret set; building debug APK without google-services plugin."
+          fi
+
+      - name: Ensure Capacitor Android packages are installed
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          if [ ! -d "node_modules/@capacitor/android" ]; then
+            npm install @capacitor/core@^6.1.2 @capacitor/android@^6.1.2 @capacitor/cli@^6.1.2
+          fi
+
+      - name: Sync Capacitor Android project
+        working-directory: ${{ env.APP_DIR }}
+        run: npx cap sync android
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        working-directory: ${{ env.APP_DIR }}/android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK Artifact
+        run: |
+          mkdir -p artifacts
+          cp "${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk" artifacts/4D-FIRE-BY-GI-debug.apk
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 4D-FIRE-BY-GI-debug-apk
+          path: artifacts/4D-FIRE-BY-GI-debug.apk
+          retention-days: 30
